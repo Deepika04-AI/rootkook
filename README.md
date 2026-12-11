@@ -1,105 +1,92 @@
 # RootKook
 
-An AI kitchen interviewer that helps families preserve an elder's heritage recipes and the stories behind them.
+**Preserve an elder's heritage recipes, and the stories behind them, before they're lost.**
 
-- **Voice interview in 37 languages.** RootKook asks one question at a time, out loud, in the elder's language, with an optional English line for the grandchildren. Answers can be spoken (Chrome, Edge, Safari) or typed.
-- **Recipe card.** The interview, a pasted transcript or a photo of a handwritten card becomes a card that keeps the elder's words and measures, adds approximate measures, swaps for families abroad, and a safe job for children at each step.
-- **Still to ask.** It lists what's unclear so the family can ask next time, then rewrites the card with the answers.
-- **Cook along.** Big-text steps, timers and children's jobs.
-- **Ask the recipe.** Questions while cooking, answered in the spirit of the elder's method.
-- **Cookbook.** Saved in the visitor's browser, with backup, restore and printable keepsakes.
-- **Community table (optional).** Families can share a recipe with the elder's permission. You approve each one before it appears.
+🌐 **Live:** [rootkook.vercel.app](https://rootkook.vercel.app)
 
-Built by Team Cosmo (NYU Tandon) from the RootKook concept.
+RootKook is a multilingual voice AI that interviews a grandparent in their own language, one question at a time, and turns the conversation into a recipe card the family can actually cook from. It keeps the elder's own words and measures ("a fistful", "till it smells nutty"), flags anything unclear instead of guessing, and guides the family through cooking it together.
+
+Built by Team Cosmo, NYU Tandon.
 
 ---
 
-## How it works
+## Features
 
-```
-public/index.html, app.js   the website people use
-public/admin.html           your review queue for shared recipes
-api/*.js                    small server functions; they hold the API key and the prompts
-lib/*.js                    shared code: Claude calls, rate limiting, database
-server.js                   runs everything locally or on any Node host
-```
-
-Visitors never see your API key. The server only does RootKook's jobs (it builds every prompt itself), limits each visitor to 60 AI requests an hour, and can stop at a daily total you choose.
-
----
-
-## Put it online (about 15 minutes)
-
-You need a GitHub account, a free Vercel account, and an Anthropic API key.
-
-### 1. Get an Anthropic API key
-1. Go to **console.anthropic.com** and sign up.
-2. Add a payment method and some credit under Billing.
-3. Set a monthly spend limit, so a busy month can't surprise you.
-4. Create an API key and copy it (it starts with `sk-ant-`).
-
-### 2. Put the code on GitHub
-1. Create a new repository on github.com, for example `rootkook`.
-2. Upload this whole folder, or with git:
-   ```
-   git init && git add . && git commit -m "RootKook"
-   git remote add origin https://github.com/<you>/rootkook.git
-   git push -u origin main
-   ```
-
-### 3. Deploy on Vercel
-1. Go to **vercel.com**, sign in with GitHub, add a new project, and import the repository.
-2. Leave the build settings as they are (no framework, no build command).
-3. Under **Environment Variables**, add:
-   - `ANTHROPIC_API_KEY` = your key
-   - `DAILY_CALL_CAP` = `2000` (optional; AI pauses for the day after this many requests)
-4. Click **Deploy**. You get a link like `rootkook.vercel.app`. That's your public site.
-
-### 4. Turn on the community table (optional)
-1. In your Vercel project, add the **Upstash Redis** integration (free tier) from Storage or Integrations and connect it to the project. It fills in the database variables.
-2. Add one more environment variable: `ADMIN_KEY` = a long password only you know.
-3. Redeploy the project.
-4. Shared recipes now wait in your review queue at `https://<your-site>/admin.html`.
-
-Without these settings the Community tab is hidden.
-
-### 5. Your own web address (optional)
-Vercel's project settings let you attach a domain like `rootkook.org` if you buy one.
+| | |
+|---|---|
+| **Voice interview in 37 languages** | Questions are asked aloud in the elder's language, with an optional English line for younger family members. Answers can be spoken or typed. |
+| **Recipe card** | An interview, a pasted transcript or a photo of a handwritten card becomes a structured card: the elder's measures plus approximate standard ones, doneness cues, swaps for families abroad, and the story in the elder's voice. |
+| **Still to ask** | Unclear details become a short list of follow-up questions. The family adds the answers and the card is rewritten. |
+| **Cook along** | Large-text steps, built-in timers and age-appropriate jobs for children. |
+| **Ask the recipe** | Questions while cooking, answered in the spirit of the elder's method. |
+| **Cookbook** | Saved privately in the browser, with backup, restore and printable keepsakes. |
+| **Community table** | Families can share a recipe with the elder's consent. Every submission is reviewed before it goes public. |
 
 ---
 
-## Run it on your own computer
+## Tech stack
 
-Needs Node.js 18 or newer. No packages to install.
-
-```
-cp .env.example .env        # then put your key in .env
-npm start                   # http://localhost:3000
-```
-
-To try it without a key, set `MOCK_AI=1` in `.env`; the AI then gives canned test answers.
-
-Any host that runs Node (Render, Railway, Fly.io, a VPS) also works with `npm start` and the same environment variables.
+| Layer | Technology |
+|---|---|
+| Front end | Vanilla HTML, CSS and JavaScript (no framework, no build step) |
+| Voice | Web Speech API: browser speech recognition and speech synthesis |
+| Back end | Node.js serverless functions on Vercel (zero npm dependencies) |
+| AI | Anthropic Claude API: Haiku for live conversation, Sonnet for cards and photo reading |
+| Storage | Browser localStorage for private recipes; Upstash Redis for shared recipes, rate limits and moderation |
+| Hosting | Vercel |
 
 ---
 
-## Settings
+## Architecture
 
-| Variable | Needed | What it does |
+```
+Browser (public/)                     Vercel functions (api/)            Services
+─────────────────                     ───────────────────────            ────────
+index.html + app.js  ──── JSON ────▶  opener     ─┐
+  voice in/out                        interview  ─┼─ Haiku ──────────▶  Anthropic
+  cookbook (localStorage)             ask        ─┘                     Claude API
+                                      card       ─┬─ Sonnet ─────────▶
+                                      gaps       ─┘
+admin.html  ─────────────────────▶    community, admin  ─────────────▶  Upstash Redis
+                                      config
+                                          │
+                                      lib/  prompts · Claude client · rate limiting · store
+```
+
+The API key and every prompt live on the server. The browser only sends the interview content, never instructions, so the endpoints can do RootKook's jobs and nothing else.
+
+### Model routing
+
+| Task | Model | Why |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | Yes | Your Claude API key |
-| `CARD_MODEL` | No | Model for writing cards (default `claude-sonnet-5-5`) |
-| `CHAT_MODEL` | No | Faster model for interview questions and answers (default `claude-haiku-4-5-20251001`) |
-| `RATE_LIMIT_PER_HOUR` | No | AI requests per visitor per hour (default 60) |
-| `DAILY_CALL_CAP` | No | AI requests for the whole site per day (off unless set) |
-| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | For community table | Database; added by the Upstash integration |
-| `ADMIN_KEY` | For community table | Password for `/admin.html` |
+| Opening question, interview turns, cooking Q&A | Claude Haiku | Fast and low cost for frequent, short replies |
+| Recipe card, gap updates, photo of a handwritten card | Claude Sonnet | Higher quality for long structured JSON output and vision |
+
+Models are set through configuration, so they can be changed without a code change.
 
 ---
 
-## Good to know
+## Safety, cost and privacy
 
-- **Voice.** Spoken answers use the browser's built-in speech recognition, which Chrome, Edge and Safari support and Firefox doesn't. The browser asks for microphone permission the first time. Questions are read aloud with the voices installed on the device; if a language has no voice, the question shows as text. A phone keyboard's microphone key works everywhere.
-- **Privacy.** Recipes stay in the visitor's browser. Text and photos go to Anthropic only to make a card or answer a question. Only recipes a family chooses to share, and you approve, are stored on your server.
-- **Costs.** Each interview question, card and answer is one API call billed to your key. Check current prices on Anthropic's pricing page, and keep a spend limit and `DAILY_CALL_CAP` on.
-- **Children.** The app assumes an adult is present. Children's jobs avoid knives (under 12) and hot oil.
+- **Grounded output.** Prompts instruct the model to use only what the elder said. Anything uncertain goes to "Still to ask" instead of being invented.
+- **Rate limiting.** Each visitor is limited per hour, with an optional site-wide daily cap. If Redis is unavailable, an in-memory fallback keeps limits in place.
+- **Token caps** on every call, and conversation history is trimmed before it is sent.
+- **Human in the loop.** Shared recipes enter a moderation queue and appear only after approval.
+- **Privacy by design.** Recipes stay on the family's device. Text and photos are sent to Anthropic only to produce a card or an answer. Nothing is stored on the server unless the family chooses to share it.
+- **Child safety.** Children's tasks avoid knives for under-12s and anything involving hot oil, and assume an adult is present.
+
+---
+
+## Browser support
+
+Spoken answers use the browser's built-in speech recognition, available in Chrome, Edge and Safari. In other browsers, and for languages without an installed voice, RootKook falls back to typed answers and on-screen questions.
+
+---
+
+## Roadmap
+
+- Phone-call version so elders without smartphones can take part
+- Automated tests and an evaluation set for card accuracy
+- Streaming replies for faster spoken conversation
+- Usage and cost monitoring
+
