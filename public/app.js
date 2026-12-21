@@ -57,7 +57,7 @@ const EXAMPLE = {
 
 /* ---------- state ---------- */
 const S = {
-  ai: false, community: false,
+  ai: false, community: false, ttsLangs: [], ttsBroken: null,
   local: store.get("rk.cookbook", {}),       // id -> recipe, kept in this browser
   shared: [],                                 // approved community recipes
   current: null, currentSource: null,
@@ -149,16 +149,38 @@ function pickVoice(code){
 function updateVoiceNote(){
   const n = $("#v-note"); if (!n) return;
   $("#v-en-wrap").hidden = isEnglish();
-  if (!window.speechSynthesis) { n.textContent = "This browser can't read aloud, so questions show as text."; $("#v-speak").disabled = true; return; }
-  if (voices.length && !pickVoice(langCode())) n.textContent = `No ${langName()} voice on this device, so questions show as text. Add one in your device's text-to-speech settings.`;
+  const cloud = canCloud();
+  if (!window.speechSynthesis && !cloud) { n.textContent = "This browser can't read aloud, so questions show as text."; $("#v-speak").disabled = true; return; }
+  $("#v-speak").disabled = false;
+  if (!window.speechSynthesis) { n.textContent = ""; return; }
+  if (voices.length && !pickVoice(langCode())) n.textContent = cloud ? `No ${langName()} voice on this device, so RootKook reads questions with an online voice.` : `No ${langName()} voice on this device, so questions show as text. Add one in your device's text-to-speech settings.`;
   else n.textContent = "";
 }
+const canCloud = () => S.ttsLangs.includes(langCode()) && S.ttsBroken !== langCode();
 function sayNow(text){ speak(text, true); }
+/* online voice, used when the device has none for this language */
+let cloudAudio = null, cloudCtl = null;
+function stopCloud(){ try { cloudCtl?.abort(); cloudAudio?.pause(); } catch {} cloudAudio = null; cloudCtl = null; }
+async function speakCloud(text){
+  stopCloud(); const ctl = cloudCtl = new AbortController();
+  try {
+    const { audio, type } = await api("speak", { text, lang: langCode() }, ctl.signal);
+    if (ctl !== cloudCtl) return;
+    cloudAudio = new Audio(`data:${type};base64,${audio}`); await cloudAudio.play();
+  } catch (e) {
+    if (e?.code === "cancelled") return;
+    if (e?.status === 422 || e?.status === 501) { S.ttsBroken = langCode(); updateVoiceNote(); }
+    if (e?.name === "NotAllowedError") toast("Tap \u201cListen again\u201d to hear the question");
+  }
+}
 function speak(text, force){
   try {
-    if (!window.speechSynthesis || (!force && !$("#v-speak").checked)) return;
-    const v = pickVoice(langCode()); if (voices.length && !v) return;
-    speechSynthesis.cancel();
+    if (!force && !$("#v-speak").checked) return;
+    const v = window.speechSynthesis ? pickVoice(langCode()) : null;
+    if (!v && canCloud()) { speakCloud(text); return; }
+    if (!window.speechSynthesis) return;
+    if (voices.length && !v) return;
+    stopCloud(); speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text); u.lang = langCode(); if (v) u.voice = v; u.rate = 0.9;
     speechSynthesis.speak(u);
   } catch {}
@@ -175,7 +197,7 @@ function micOff(){ try { rec?.stop(); } catch {} rec = null; $("#iv-mic").setAtt
 function blockMic(){ micOff(); $("#iv-mic").hidden = true; micTip(true); }
 $("#iv-mic").onclick = () => {
   if (rec) { micOff(); return; }
-  try { speechSynthesis?.cancel(); } catch {}
+  try { speechSynthesis?.cancel(); } catch {} stopCloud();
   try {
     rec = new SR(); rec.lang = langCode(); rec.continuous = true; rec.interimResults = true;
     const inp = $("#iv-input"); recBase = inp.value ? inp.value.replace(/\s*$/, " ") : "";
@@ -205,7 +227,7 @@ async function localizeOpener(){
 }
 $("#f-lang").addEventListener("change", () => { micOff(); localizeOpener(); });
 $("#v-en").addEventListener("change", () => { if (!S.ivTurns.some(t => t.role === "user")) localizeOpener(); });
-$("#v-speak").addEventListener("change", e => { if (!e.target.checked) try { speechSynthesis.cancel(); } catch {} });
+$("#v-speak").addEventListener("change", e => { if (!e.target.checked) { try { speechSynthesis.cancel(); } catch {} stopCloud(); } });
 
 function ivInit(){
   if (!Array.isArray(S.ivTurns) || !S.ivTurns.length) S.ivTurns = [{ role: "assistant", content: OPENER }];
@@ -216,7 +238,7 @@ function renderIv(){
   box.innerHTML = S.ivTurns.map((t, i) => {
     if (t.role === "assistant") {
       const p = splitEN(t.content);
-      return `<div class="bubble ai"><span class="who">RootKook</span>${esc(p.main)}${p.en ? `<span class="en">${esc(p.en)}</span>` : ""}${window.speechSynthesis ? `<button class="play" data-say="${i}">Listen again</button>` : ""}</div>`;
+      return `<div class="bubble ai"><span class="who">RootKook</span>${esc(p.main)}${p.en ? `<span class="en">${esc(p.en)}</span>` : ""}${(window.speechSynthesis || canCloud()) ? `<button class="play" data-say="${i}">Listen again</button>` : ""}</div>`;
     }
     return `<div class="bubble me"><span class="who">${esc(elder)}</span>${esc(t.content)}</div>`;
   }).join("");
@@ -571,7 +593,7 @@ $("#photo-field").hidden = false;
 (async () => {
   let cfg = { ai: false, community: false };
   try { cfg = await api("config"); } catch {}
-  S.ai = !!cfg.ai; S.community = !!cfg.community;
+  S.ai = !!cfg.ai; S.community = !!cfg.community; S.ttsLangs = Array.isArray(cfg.ttsLangs) ? cfg.ttsLangs : []; updateVoiceNote();
   if (!S.ai) disableAI();
   else if (!isEnglish() && !S.ivTurns.some(t => t.role === "user") && S.ivTurns[0]?.content === OPENER) localizeOpener();
   if (S.community) loadCommunity(); else $("#tab-community").hidden = true;
