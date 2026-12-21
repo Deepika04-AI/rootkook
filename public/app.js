@@ -158,32 +158,38 @@ function updateVoiceNote(){
 }
 const canCloud = () => S.ttsLangs.includes(langCode()) && S.ttsBroken !== langCode();
 function sayNow(text){ speak(text, true); }
+let sayToken = 0;
 /* online voice, used when the device has none for this language */
 let cloudAudio = null, cloudCtl = null;
 function stopCloud(){ try { cloudCtl?.abort(); cloudAudio?.pause(); } catch {} cloudAudio = null; cloudCtl = null; }
-async function speakCloud(text){
+async function speakCloud(text, done){
   stopCloud(); const ctl = cloudCtl = new AbortController();
   try {
     const { audio, type } = await api("speak", { text, lang: langCode() }, ctl.signal);
     if (ctl !== cloudCtl) return;
-    cloudAudio = new Audio(`data:${type};base64,${audio}`); await cloudAudio.play();
+    const a = cloudAudio = new Audio(`data:${type};base64,${audio}`);
+    a.onended = () => { if (cloudAudio === a) done(); };
+    await a.play();
   } catch (e) {
-    if (e?.code === "cancelled") return;
+    if (e?.code === "cancelled" || ctl !== cloudCtl) return;
     if (e?.status === 422 || e?.status === 501) { S.ttsBroken = langCode(); updateVoiceNote(); }
     if (e?.name === "NotAllowedError") toast("Tap \u201cListen again\u201d to hear the question");
+    done();
   }
 }
-function speak(text, force){
+/* done() runs once the question has been read aloud, or at once if it isn't read */
+function speak(text, force, done){
+  const t = ++sayToken, fin = () => { if (t === sayToken && done) done(); };
   try {
-    if (!force && !$("#v-speak").checked) return;
+    if (!force && !$("#v-speak").checked) return fin();
     const v = window.speechSynthesis ? pickVoice(langCode()) : null;
-    if (!v && canCloud()) { speakCloud(text); return; }
-    if (!window.speechSynthesis) return;
-    if (voices.length && !v) return;
+    if (!v && canCloud()) { speakCloud(text, fin); return; }
+    if (!window.speechSynthesis || (voices.length && !v)) return fin();
     stopCloud(); speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text); u.lang = langCode(); if (v) u.voice = v; u.rate = 0.9;
+    u.onend = fin; u.onerror = e => { if (e.error !== "interrupted" && e.error !== "canceled") fin(); };
     speechSynthesis.speak(u);
-  } catch {}
+  } catch { fin(); }
 }
 
 /* voice in: dictation */
@@ -193,21 +199,56 @@ function micTip(blocked){
   $("#mic-tip").textContent = (blocked ? "The microphone is blocked. Allow it in your browser's site settings and reload, or use your keyboard's microphone. " : "") +
     `To speak instead of type: on a phone, tap the microphone on your keyboard and choose ${langName()} as the keyboard language.`;
 }
-function micOff(){ try { rec?.stop(); } catch {} rec = null; $("#iv-mic").setAttribute("aria-pressed", "false"); $("#iv-mic span").textContent = "Speak"; }
+/* hands-free: listen after each question and send when the elder stops talking */
+const PAUSE_MS = 3000, WAIT_MS = 25000;
+let pauseT = null, waitT = null;
+const handsFree = () => !!SR && $("#v-hands").checked;
+function clearTimers(){ clearTimeout(pauseT); clearTimeout(waitT); pauseT = waitT = null; }
+function micOff(){ clearTimers(); try { rec?.stop(); } catch {} rec = null; $("#iv-mic").setAttribute("aria-pressed", "false"); $("#iv-mic span").textContent = "Speak"; }
+function afterQuestion(){
+  if (!handsFree() || rec || ivBusy || $("#pane-interview").hidden || $("#view-capture").hidden) return;
+  startMic(true);
+}
 function blockMic(){ micOff(); $("#iv-mic").hidden = true; micTip(true); }
-$("#iv-mic").onclick = () => {
-  if (rec) { micOff(); return; }
-  try { speechSynthesis?.cancel(); } catch {} stopCloud();
+function startMic(auto){
+  sayToken++; try { speechSynthesis?.cancel(); } catch {} stopCloud();
   try {
-    rec = new SR(); rec.lang = langCode(); rec.continuous = true; rec.interimResults = true;
+    const r = rec = new SR(); r.lang = langCode(); r.continuous = true; r.interimResults = true;
     const inp = $("#iv-input"); recBase = inp.value ? inp.value.replace(/\s*$/, " ") : "";
-    rec.onresult = e => { let fin = "", tmp = ""; for (const r of e.results) (r.isFinal ? (fin += r[0].transcript) : (tmp += r[0].transcript)); inp.value = recBase + fin + tmp; };
-    rec.onerror = e => { if (["not-allowed", "service-not-allowed", "audio-capture"].includes(e.error)) blockMic(); else micOff(); };
-    rec.onend = () => { if (rec) micOff(); };
-    rec.start();
+    const st = $("#iv-status");
+    r.onresult = e => {
+      let fin = "", tmp = ""; for (const x of e.results) (x.isFinal ? (fin += x[0].transcript) : (tmp += x[0].transcript));
+      inp.value = recBase + fin + tmp;
+      if (auto && rec === r && inp.value.trim()) {
+        clearTimeout(waitT); clearTimeout(pauseT);
+        pauseT = setTimeout(() => { if (rec === r) { micOff(); ivSend(); } }, PAUSE_MS);
+      }
+    };
+    r.onerror = e => { if (["not-allowed", "service-not-allowed", "audio-capture"].includes(e.error)) blockMic(); else if (rec === r) micOff(); };
+    r.onend = () => {
+      if (rec !== r) return;
+      const had = !!inp.value.trim(); micOff();
+      if (auto && had) ivSend();
+      else if (auto) { st.className = "status"; st.textContent = "Didn't hear anything. Tap Speak when they're ready."; }
+    };
+    r.start();
     $("#iv-mic").setAttribute("aria-pressed", "true"); $("#iv-mic span").textContent = "Stop";
+    if (auto) {
+      st.className = "status"; st.textContent = "Listening. It sends when they stop talking.";
+      waitT = setTimeout(() => { if (rec === r && !inp.value.trim()) { micOff(); st.textContent = "Didn't hear anything. Tap Speak when they're ready."; } }, WAIT_MS);
+    }
   } catch { blockMic(); }
-};
+}
+$("#iv-mic").onclick = () => { if (rec) { micOff(); $("#iv-status").textContent = ""; return; } startMic(false); };
+const HANDS_KEY = "rk.handsfree";
+$("#v-hands").checked = !!SR && store.get(HANDS_KEY, false);
+if (!SR) { $("#v-hands").disabled = true; $("#v-hands-wrap").title = "This browser can't listen. Try Chrome, Edge or Safari."; }
+$("#v-hands").addEventListener("change", e => {
+  store.set(HANDS_KEY, e.target.checked);
+  if (!e.target.checked) { micOff(); $("#iv-status").textContent = ""; return; }
+  const last = S.ivTurns[S.ivTurns.length - 1];
+  if (last?.role === "assistant" && S.ai) speak(splitEN(last.content).main, false, afterQuestion);
+});
 if (!SR) { $("#iv-mic").hidden = true; }
 micTip(false);
 
@@ -222,7 +263,7 @@ async function localizeOpener(){
   try {
     const { text } = await api("opener", { lang: langName(), wantEN: wantEN() }, openerCtl.signal);
     S.ivTurns = [{ role: "assistant", content: text.trim() }]; store.set("rk.interview", S.ivTurns); renderIv(); st.textContent = "";
-    speak(splitEN(text).main);
+    speak(splitEN(text).main, false, afterQuestion);
   } catch (e) { if (e?.code !== "cancelled") { st.className = "status err"; st.textContent = aiCopy(e); } }
 }
 $("#f-lang").addEventListener("change", () => { micOff(); localizeOpener(); });
@@ -261,7 +302,7 @@ async function ivSend(){
     const { text: reply } = await api("interview", { details: { elder: d.elder, relation: d.relation, place: d.place, lang: d.lang }, wantEN: wantEN(), turns: S.ivTurns.slice(-40) });
     S.ivTurns.push({ role: "assistant", content: reply.trim() });
     store.set("rk.interview", S.ivTurns); renderIv(); st.textContent = "";
-    speak(splitEN(reply).main);
+    ivBusy = false; speak(splitEN(reply).main, false, afterQuestion);
   } catch (e) {
     st.className = "status err"; st.textContent = aiCopy(e);
   } finally { ivBusy = false; $("#iv-send").disabled = false; inp.focus(); }
